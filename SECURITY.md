@@ -50,5 +50,6 @@ not detected unless it reports the profile as unconfined.
 The suite reports user namespace creation inside the sandbox as information, not as a failure.
 It widens the kernel surface but grants nothing on the host by itself.
 
-Container behaviour is verified by the CI workflow against docker on Linux. Podman runs in CI
-too, without blocking a release in 0.1.0.
+Container behaviour is verified by the CI workflow against docker and podman on Linux. On
+podman, `--read-only` alone leaves `/tmp`, `/var/tmp` and `/run` writable; codecage adds
+`--read-only-tmpfs=false`, found by the attack suite in CI.

@@ -71,11 +71,12 @@ jobs:
         run: test -z "$(docker ps -a --filter label=codecage=1 --format '{{.Names}}')"
 
   integration-podman:
-    # Podman is preinstalled on the ubuntu runner as well. Support is new in
-    # 0.1.0, so a failure here is reported but does not fail the workflow.
+    # Podman is preinstalled on the ubuntu runner as well. Rootless podman
+    # there enforces the limits (the first CI run showed the memory and fork
+    # bombs stopped), and this job found the writable /tmp and /var/tmp that
+    # podman's --read-only leaves behind, so it is required like docker.
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    continue-on-error: true
     env:
       CODECAGE_RUNTIME: podman
       CODECAGE_INTEGRATION: '1'

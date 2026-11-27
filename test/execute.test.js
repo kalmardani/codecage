@@ -126,3 +126,13 @@ test('a missing runtime binary is a sandbox error, not a crash', async () => {
   assert.equal(r2.status, 'sandbox_error');
   assert.match(r2.error, /docker was not found on PATH/);
 });
+
+test('the podman adapter passes its runtime flag to the run', async () => {
+  const { spawnImpl, calls } = fakeSpawn((child) => child.finish(0));
+  await execute(spec(), { adapter: createAdapter('podman', {}), spawnImpl, runner: fakeRunner(), name: NAME, env: {} });
+  assert.equal(calls[0].cmd, 'podman');
+  assert.ok(calls[0].args.includes('--read-only-tmpfs=false'));
+  const d = fakeSpawn((child) => child.finish(0));
+  await execute(spec(), { adapter, spawnImpl: d.spawnImpl, runner: fakeRunner(), name: NAME, env: {} });
+  assert.ok(!d.calls[0].args.some((a) => a.startsWith('--read-only-tmpfs')));
+});

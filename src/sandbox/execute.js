@@ -59,7 +59,7 @@ export async function execute(spec, deps) {
   const runner = deps.runner ?? defaultRunner;
   const env = deps.env ?? process.env;
   const name = deps.name ?? newContainerName();
-  const args = buildRunArgs(spec, { name, ociRuntime: deps.ociRuntime ?? null });
+  const args = buildRunArgs(spec, { name, ociRuntime: deps.ociRuntime ?? null, runtime: adapter.name });
   const payload = packPayload(spec);
   const cap = spec.limits.outputBytes;
   const started = performance.now();

@@ -185,7 +185,7 @@ one second on a warm Linux host) or for language breadth (three images in 0.1.0)
 |---|---|
 | Which container runtimes, their binary names and CLI quirks | `src/runtime/adapters.js` |
 | How a runtime is judged ready (info parsing, limit support) | `src/runtime/detect.js` |
-| The hardening flags | `src/sandbox/argv.js` |
+| The hardening flags, including flags only one runtime needs (`RUNTIME_FLAGS`) | `src/sandbox/argv.js` |
 | Default limits and their bounds | `src/sandbox/limits.js` |
 | Images, digests and the command per language | `src/sandbox/languages.js` |
 | How input reaches the container (tar over stdin and the bootstrap) | `src/sandbox/tar.js`, `src/sandbox/argv.js` |
@@ -230,7 +230,7 @@ STRIDE on the boundaries.
 
 | Boundary | Threat | Mitigation |
 |---|---|---|
-| B1 code into container | Elevation (escape to the host) | Fixed flag set, every flag mapped to an attack in the suite. `--cap-drop ALL`, `--security-opt no-new-privileges`, `--user 65534:65534`, `--read-only`, default seccomp profile never disabled, no `--privileged`, no devices, no host namespaces. A kernel bug is the accepted residual risk, stated in README and SECURITY.md |
+| B1 code into container | Elevation (escape to the host) | Fixed flag set, every flag mapped to an attack in the suite. `--cap-drop ALL`, `--security-opt no-new-privileges`, `--user 65534:65534`, `--read-only` (on podman with `--read-only-tmpfs=false`, see below), default seccomp profile never disabled, no `--privileged`, no devices, no host namespaces. A kernel bug is the accepted residual risk, stated in README and SECURITY.md |
 | B1 | Information disclosure (host env keys, host files, other containers) | The runtime CLI is started with an allowlisted env, the container gets only fixed `KEY=VALUE` pairs and the caller's explicit ones, never a bare `--env KEY`. No `-v`, `--mount` or `--volumes-from` is ever emitted. Files travel as a tar over stdin into tmpfs |
 | B1 | Information disclosure (exfiltration over the network) | `--network none`. The internet attack checks connect, DNS and the interface list |
 | B1 | Denial of service (memory, fork, cpu, disk, endless loop, output flood) | `--memory` and `--memory-swap` equal, `--pids-limit`, `--cpus`, tmpfs `size=`, `--ulimit nofile`, wall clock timeout with kill by name, output cap that kills the run, `--log-driver none` so a flood never lands on the host disk |
@@ -385,7 +385,7 @@ What stays in code and what goes to the model (demo only).
 node --test
 ```
 
-117 tests. Without a container runtime 111 pass and the 6 integration tests skip with the reason.
+120 tests. Without a container runtime 114 pass and the 6 integration tests skip with the reason.
 No network, no secrets. The unit tests use a fake runtime client (`test/_helpers.js`) that reads
 the tar payload and plays a sealed container, a fake runner that records every control call
 (kill, rm, ps, info), recorded `docker info` and `podman info` documents, local fake OAuth and
@@ -450,6 +450,8 @@ fell through to `completed` with a null exit code; it is now row 7 of the result
   6 integration tests skipped (no container runtime on this machine).
 - 2026-11-27, same machine, Node 22.5.1 (the minimum in `engines`): `node --test` ran 117 tests,
   111 passed, 6 skipped.
+- 2026-11-28, after the podman fix, `node --test` ran 120 tests on Node 24.22.1 and on Node
+  22.5.1, 114 passed and 6 skipped on each.
 - 2026-11-27, `CODECAGE_INTEGRATION=1 node --test test/integration.test.js` fails with "a
   container runtime is required" when no runtime is present, as intended.
 - 2026-11-27 16:56 UTC, real smoke test with the `claude-cli` adapter (Claude Code CLI 2.1.329,
@@ -480,22 +482,42 @@ fell through to `completed` with a null exit code; it is now row 7 of the result
 statement about what happens inside a real container (the flags are accepted, the bootstrap
 unpacks with the image's tar, each attack is blocked, the timeout removes the container, killing
 only the client leaves docker's container running, the memory and output limits produce the
-documented statuses) rests on the `integration-docker` job and the `codecage attack` step in
-`.github/workflows/ci.yml`, which have not run yet because the repository has no remote. Read
-that job's result before publishing.
+documented statuses) rests on the `integration-docker` and `integration-podman` jobs and their
+`codecage attack` steps in `.github/workflows/ci.yml`.
+
+- 2026-11-27, CI run 1 on commit 534defe. All six unit jobs (ubuntu, macOS, Windows, Node 22
+  and 24) and `node-minimum` (Node 22.5.1) passed. `integration-docker` passed on docker 29.4.2,
+  the integration tests and 13 of 13 attacks blocked, no leftover container.
+  `integration-podman` on podman 5.7.0 passed `doctor`, `pull` and the integration tests, and
+  12 of 13 attacks were blocked, among them the memory bomb (killed after 112 MiB of a 128 MiB
+  limit) and the fork bomb (fork failed after 63 children, limit 64). `write-outside-workdir`
+  got through, it wrote `/tmp/codecage-probe` and `/var/tmp/codecage-probe`.
+
+### The podman read only finding
+
+Podman's `--read-only` comes with `--read-only-tmpfs=true` by default, which mounts writable
+tmpfs on `/tmp`, `/var/tmp` and `/run` and leaves `/dev` and `/dev/shm` writable. Docker has no
+such default, which is why the docker job stayed green. With the fix, `RUNTIME_FLAGS` in
+`src/sandbox/argv.js` makes the podman run add `--read-only-tmpfs=false` (one argument, since a
+separate `false` would be taken as the image), right after `--read-only`. Podman documents this
+flag for versions 4 and 5. `assertSafeArgs` refuses any other value of the flag, `test/argv.test.js`
+checks the podman argument list against the docker one, and `test/execute.test.js` checks that
+the podman adapter passes the flag. The `write-outside-workdir` program already tries `/run`,
+`/dev` and `/dev/shm` besides `/tmp` and `/var/tmp`, so the next podman run checks all of them.
+
+Because rootless podman on the runner enforces the limits (the readiness gate passed and the
+limit attacks were stopped), `integration-podman` is now a required job like the docker one.
 
 ## Not verified
 
-- Anything inside a real container, see above. Until CI runs, the hardening flag set is
-  unverified against docker 28 and podman 5, including `--log-driver none` with an attached
-  run, `--ipc none`, the tmpfs options with `mode=1777`, and `--pull never` with a digest
-  reference.
-- The attack judges against real program output. They were tested with synthetic output and a
-  fake runtime only. A false "got through" is possible where a runtime mounts something the
-  host-paths allowlist does not know, or exposes a device the kernel attack does not expect.
-- Podman in any form. Its info parsing was tested with a hand written document shaped like
-  podman 5 output, not a recorded one.
-- Windows and Linux hosts, and Node 22 or 24 on them. The CI matrix covers them.
+- The podman fix itself until the CI run on the fixed commit is green.
+- Container behaviour on any other host than the ubuntu runner (docker 29.4.2, podman 5.7.0),
+  for example Docker Desktop on macOS or Windows, rootful podman, or podman 4.
+- The attack judges on other runtimes or hosts than the CI runner. A false "got through" is
+  possible where a runtime mounts something the host-paths allowlist does not know, or exposes
+  a device the kernel attack does not expect.
+- The podman info parsing against a recorded document; the unit test uses a hand written one,
+  and the CI run showed only that the real podman 5.7.0 output was read as ready.
 - The `openai` and `anthropic` adapters against the real hosted APIs (local fake servers only).
 - The `codex-cli` adapter with the real `codex exec`, and `auth login claude|chatgpt` end to
   end (both CLIs were already signed in, the interactive path ran only against a fake runner).

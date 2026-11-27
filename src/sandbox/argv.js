@@ -6,6 +6,8 @@
 //   flag                                     door it closes                      attack
 //   --network none                           internet, local network, exfil       internet, runtime-socket
 //   --read-only                              writes to the image root             write-outside-workdir
+//   --read-only-tmpfs=false (podman only)    podman's writable tmpfs on /tmp,     write-outside-workdir
+//                                            /var/tmp and /run under --read-only
 //   --tmpfs /work:...,size=N                 the only writable place, size capped disk-exhaustion
 //   --memory N --memory-swap N               memory bomb, no swap escape          memory-bomb
 //   --pids-limit N                           fork bomb                            fork-bomb
@@ -33,6 +35,17 @@ export const LABEL = 'codecage=1';
 export const BOOTSTRAP =
   'cd /work || exit 121; tar -x -f - || { echo "codecage: could not unpack the input" >&2; exit 121; }; exec "$@" < /work/.codecage/stdin';
 
+// Flags one runtime needs and the other does not know. Podman's --read-only
+// mounts writable tmpfs on /tmp, /var/tmp and /run (and leaves /dev and
+// /dev/shm writable) unless --read-only-tmpfs=false is given. The attack suite
+// caught this on the podman of the CI runner. The flag must be one argument,
+// a separate "false" would be read as the image name. Docker has no such
+// default.
+export const RUNTIME_FLAGS = Object.freeze({
+  docker: Object.freeze([]),
+  podman: Object.freeze(['--read-only-tmpfs=false']),
+});
+
 const NAME_RE = /^codecage-[a-f0-9]{16}$/;
 const OCI_RUNTIME_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 
@@ -54,11 +67,13 @@ function cpus(n) {
 /**
  * Build the argument array for `<runtime> run`.
  * @param {object} spec validated request (spec.js)
- * @param {{name: string, ociRuntime?: string|null}} opts
+ * @param {{name: string, ociRuntime?: string|null, runtime?: 'docker'|'podman'}} opts
  * @returns {string[]}
  */
-export function buildRunArgs(spec, { name, ociRuntime = null }) {
+export function buildRunArgs(spec, { name, ociRuntime = null, runtime = 'docker' }) {
   if (!NAME_RE.test(name)) throw new Error('container name must be codecage- plus 16 hex chars');
+  const runtimeFlags = RUNTIME_FLAGS[runtime];
+  if (!runtimeFlags) throw new Error(`unknown runtime "${runtime}"`);
   const l = spec.limits;
   const args = [
     'run',
@@ -69,6 +84,7 @@ export function buildRunArgs(spec, { name, ociRuntime = null }) {
     '--pull', 'never',
     '--network', 'none',
     '--read-only',
+    ...runtimeFlags,
     '--tmpfs', `${WORK_DIR}:rw,nosuid,nodev,noexec,size=${mb(l.workDirMb)},mode=1777`,
     '--workdir', WORK_DIR,
     '--memory', mb(l.memoryMb),
@@ -110,6 +126,7 @@ export function assertSafeArgs(args) {
     if ((a === '--env' || a === '-e') && !/^[A-Z_][A-Z0-9_]*=/.test(flags[i + 1] ?? '')) throw new Error('every --env needs an explicit KEY=VALUE');
     if (a === '--network' && flags[i + 1] !== 'none') throw new Error('network must be none');
     if (a === '--security-opt' && !['no-new-privileges'].includes(flags[i + 1])) throw new Error('unexpected --security-opt');
+    if (bare === '--read-only-tmpfs' && a !== '--read-only-tmpfs=false') throw new Error('--read-only-tmpfs must be false');
   }
   return true;
 }

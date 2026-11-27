@@ -2,7 +2,7 @@
 // src/sandbox/argv.js and the attack suite.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { buildRunArgs, assertSafeArgs, BOOTSTRAP, FORBIDDEN } from '../src/sandbox/argv.js';
+import { buildRunArgs, assertSafeArgs, BOOTSTRAP, FORBIDDEN, RUNTIME_FLAGS } from '../src/sandbox/argv.js';
 import { validateRequest } from '../src/sandbox/spec.js';
 import { imageRef } from '../src/sandbox/languages.js';
 
@@ -114,4 +114,25 @@ test('the bootstrap unpacks from stdin and execs the program with stdin from the
   assert.match(BOOTSTRAP, /tar -x -f -/);
   assert.match(BOOTSTRAP, /exec "\$@" < \/work\/\.codecage\/stdin$/);
   assert.doesNotMatch(BOOTSTRAP, /\$\{?[A-Za-z]/, 'no variable from the environment is expanded');
+});
+
+test('podman gets --read-only-tmpfs=false right after --read-only, docker does not', () => {
+  const podman = buildRunArgs(spec(), { name: NAME, runtime: 'podman' });
+  const at = podman.indexOf('--read-only');
+  assert.equal(podman[at + 1], '--read-only-tmpfs=false', 'one argument, a separate false would be read as the image');
+  assert.equal(podman.filter((a) => a.startsWith('--read-only-tmpfs')).length, 1);
+  assert.deepEqual(RUNTIME_FLAGS.podman, ['--read-only-tmpfs=false']);
+  const docker = buildRunArgs(spec(), { name: NAME, runtime: 'docker' });
+  assert.ok(!docker.some((a) => a.startsWith('--read-only-tmpfs')), 'docker does not know the flag');
+  // everything else is the same on both runtimes
+  assert.deepEqual(podman.filter((a) => a !== '--read-only-tmpfs=false'), docker);
+  assert.throws(() => buildRunArgs(spec(), { name: NAME, runtime: 'lxc' }), /unknown runtime/);
+});
+
+test('assertSafeArgs refuses a writable read only tmpfs on podman', () => {
+  const args = buildRunArgs(spec(), { name: NAME, runtime: 'podman' });
+  for (const bad of ['--read-only-tmpfs=true', '--read-only-tmpfs']) {
+    const a = args.map((x) => (x === '--read-only-tmpfs=false' ? bad : x));
+    assert.throws(() => assertSafeArgs(a), /--read-only-tmpfs must be false/, bad);
+  }
 });

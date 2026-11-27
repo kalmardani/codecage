@@ -97,6 +97,7 @@ codecage.
 |---|---|
 | `--network none` | reaching the internet, the local network or the runtime's TCP API, sending data out |
 | `--read-only` | changing the system or leaving a file anywhere but `/work` |
+| `--read-only-tmpfs=false` (podman only) | podman's default writable tmpfs on `/tmp`, `/var/tmp` and `/run` under `--read-only` |
 | `--tmpfs /work:...,size=64m,noexec,nosuid,nodev` | filling the disk; the only writable place, gone after the run |
 | `--memory N` with `--memory-swap N` | a memory bomb, including escaping into swap |
 | `--pids-limit 64` | a fork bomb |
@@ -334,8 +335,7 @@ Other limits of 0.1.0:
 - The memory limit includes the work dir, because tmpfs lives in memory.
 - Creating a user namespace inside the sandbox may be allowed by the runtime's seccomp profile.
   The suite reports it as information; it gives no host access by itself.
-- Container behaviour is verified on docker in CI. Podman support is new and its CI job does not
-  block a release yet.
+- Container behaviour is verified in CI on docker and on podman, both on Linux runners.
 
 ## Licence
 

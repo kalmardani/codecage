@@ -28,3 +28,8 @@ The format follows Keep a Changelog, and the project uses semantic versioning. V
   `anthropic`, `claude-cli`, `codex-cli` and `fake` adapters, API key, OAuth (client
   credentials, PKCE, device grant) and own subscription through the official CLIs.
 - `codecage pull` for the pinned images.
+
+### Fixed
+- On podman, `--read-only` comes with writable tmpfs mounts on `/tmp`, `/var/tmp` and `/run`, and
+  the `write-outside-workdir` attack got through in CI. The podman run now adds
+  `--read-only-tmpfs=false`, and the guard refuses any other value of that flag.
