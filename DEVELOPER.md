@@ -27,8 +27,8 @@ all capabilities dropped, no new privileges, a numeric non root user, an empty e
 host mounts), streams the tar in over stdin, collects stdout and stderr up to a cap and enforces
 a wall clock timeout by killing and removing the container through the runtime. The output is
 one JSON result. `codecage attack` runs a suite of real attack programs inside the same sandbox
-and fails if any of them gets through. `codecage demo` lets a model write code for a small task
-and runs it in the sandbox.
+and fails if any of them gets through. With `codecage demo` a model writes code for a small task
+and codecage runs it in the sandbox.
 
 ### IPO sheet
 
@@ -267,11 +267,15 @@ the run, the first one that fired (none, time, output). E = the exit code of the
 | # | S | R | K | E | status | limitHit | timedOut | exitCode |
 |---|---|---|---|---|---|---|---|---|
 | 1 | no | any | any | any | sandbox_error | null | false | null |
-| 2 | yes | yes | none | 125 | sandbox_error | null | false | null |
+| 2 | yes | yes | none | 125 or 121 | sandbox_error | null | false | null |
 | 3 | yes | any | time | any | timeout | time | true | null |
 | 4 | yes | any | output | any | output_limit | output | false | null |
 | 5 | yes | no | none | 137 | memory_limit | memory | false | 137 |
 | 6 | yes | no | none | other | completed | null | false | E |
+| 7 | yes | no | none | none (client ended by a signal) | sandbox_error | null | false | null |
+
+Exit 121 is the bootstrap's own code when it cannot unpack the input (row 2 needs its message on
+stderr). Row 7 was added during coding, when the case of a client killed from outside turned up.
 
 Row 5 is a heuristic. Exit 137 means the main process got SIGKILL, and with no codecage kill
 the memory limit is the likely sender. A program that kills itself with SIGKILL is misread as
@@ -303,3 +307,217 @@ the report shows each runtime with its state and the fix.
 | yes | no | any | reject, name the field and the bounds |
 | yes | yes | no | reject, name the field and the maximum |
 | yes | yes | yes | use the value |
+
+## Architecture
+
+See `docs/adr/` for the decisions. One process, one deployable (a modular monolith in the
+canon's terms). The steps of a run happen in a fixed order chosen by code. Nothing in `run`,
+`attack`, `doctor` or `mcp` calls a model. In `demo` the model is one step that proposes a
+program; code validates its shape and the sandbox runs it.
+
+```
+request -> validateRequest (spec, limits, policy) -> selectRuntime (info, readiness table)
+        -> ensureImage (inspect, pull by digest) -> packPayload (tar in memory)
+        -> buildRunArgs (hardening flags, assertSafeArgs) -> spawn runtime client, tar on stdin
+        -> collect stdout/stderr up to the cap | timer | cap -> kill + rm -f by name -> reap
+        -> classify (decision table) -> RunResult JSON
+```
+
+The MCP protocol versions accepted are 2025-11-25, 2025-06-18, 2025-03-26 and 2024-11-05, the
+newest is offered by default (`src/mcp/server.js`).
+
+### Agent card for `codecage demo`
+
+| Item | Value |
+|---|---|
+| Task | write one program for a user given task, run it in the sandbox |
+| Why not a single call | it is a single call plus at most one repair call; the shape is a fixed workflow, not an open loop |
+| Pattern against prompt injection | action selector with a closed output (language and code); the code can only run in the sandbox |
+| Inputs and trust | task text from the user (trusted author, fenced anyway), sandbox output (untrusted, capped at 4 000 chars, fenced) |
+| Tools | none for the model. codecage runs the code |
+| Private data, untrusted content, outbound channel | the sandboxed code has no private data and no network; the model sees only the task, its own code and the capped output |
+| Limits | two model calls, the provider timeout, the sandbox limits, `CODECAGE_MAX_BUDGET_USD` for the claude CLI |
+| Memory | none |
+| Log | the JSON summary records provider, model, prompt version, per call tokens and time, every round with its result |
+| Eval | none yet, see "Not verified" |
+
+## Module map
+
+| Module | Responsibility |
+|---|---|
+| `bin/codecage.js` | entry point |
+| `src/cli.js` | argument parsing, commands (run, attack, doctor, pull, demo, auth, mcp), exit codes, signal handlers |
+| `src/index.js` | library API, runtime selection cache, `runCode` |
+| `src/sandbox/spec.js` | request validation, sizes, file names, env pairs, image references |
+| `src/sandbox/limits.js` | defaults, bounds, operator ceilings |
+| `src/sandbox/languages.js` | images by digest, commands, file names |
+| `src/sandbox/tar.js` | ustar writer and reader, the payload layout |
+| `src/sandbox/argv.js` | the hardening flags, the bootstrap, the forbidden flag guard |
+| `src/sandbox/execute.js` | spawn, stream, caps, timeout, kill and remove by name, reap, active container registry |
+| `src/sandbox/classify.js` | the result decision table |
+| `src/sandbox/images.js` | image presence and pull |
+| `src/runtime/adapters.js` | docker and podman adapters, the client env allowlist |
+| `src/runtime/detect.js` | probing, info parsing, the readiness table, selection |
+| `src/attacks/suite.js` | attack definitions, bait, judges, the suite runner |
+| `src/attacks/programs/` | the thirteen attack programs |
+| `src/attacks/report.js` | the attack table |
+| `src/report/sanitize.js` | terminal control character filter |
+| `src/mcp/server.js` | MCP stdio server, `run_code`, `describe_sandbox`, operator policy |
+| `src/demo/agent.js`, `schema.js`, `src/prompts/demo-v1.md` | the demo loop, its answer schema, the versioned prompt |
+| `src/model/*.js` | provider adapters (`openai`, `anthropic`, `claude-cli`, `codex-cli`, `fake`) and their resolution |
+| `src/auth/*.js` | OAuth grants, token cache, OAuth config, subscription CLIs, `auth status`, browser opening |
+| `src/http.js`, `src/proc.js` | fetch with timeout and retries, the process runner |
+
+The import graph has no cycles. `cli` and `mcp` import `index`, `index` imports `sandbox`,
+`runtime` and `attacks`, `attacks` imports `sandbox` and `runtime`, the model and auth modules
+are imported only by `cli` and `demo`. Nothing imports `cli`.
+
+What stays in code and what goes to the model (demo only).
+
+| Code | Model |
+|---|---|
+| every flag, limit, image and the decision to run | the program text and its language |
+| the answer schema, the number of calls, what output is fed back | the correction after a failed run |
+
+## How to test
+
+```
+node --test
+```
+
+117 tests. Without a container runtime 111 pass and the 6 integration tests skip with the reason.
+No network, no secrets. The unit tests use a fake runtime client (`test/_helpers.js`) that reads
+the tar payload and plays a sealed container, a fake runner that records every control call
+(kill, rm, ps, info), recorded `docker info` and `podman info` documents, local fake OAuth and
+chat servers on 127.0.0.1, and the `fake` model adapter. In addition, the tar test unpacks the payload
+with the system `tar` and runs the real bootstrap under a local `sh` with `/work` replaced by a
+temp folder, where those exist.
+
+With docker or podman running Linux containers:
+
+```
+CODECAGE_INTEGRATION=1 node --test test/integration.test.js
+node bin/codecage.js attack
+```
+
+`CODECAGE_INTEGRATION=0` skips the integration file, `1` makes it fail without a ready runtime,
+unset runs it when a runtime is ready. CI sets `0` for the unit matrix and `1` for the
+integration jobs.
+
+## Desk check
+
+Trace table for the stop path in `execute` (values printed by running the code against the
+fake runtime, timeout lowered for the run).
+
+| Input | Control calls through the runtime | Client SIGKILL | status | exitCode | timedOut | limitHit |
+|---|---|---|---|---|---|---|
+| A, program exits 0 | none (`--rm` removes the container) | no | completed | 0 | false | null |
+| B, endless program, timer fires, container exists | `kill <name>`, `rm -f <name>`, then the reap `rm -f <name>` | no, the client exits after the kill | timeout | null | true | time |
+| C, boundary, timer fires before the container exists (kill and rm find nothing) | `kill <name>`, `rm -f <name>`, reap `rm -f <name>` after the client exits | yes, after the grace period | timeout | null | true | time |
+
+Trace table for the limits with an MCP operator ceiling of 5 000 ms (`mcpPolicy` then
+`resolveLimits`).
+
+| Request | timeoutMs | memoryMb | workDirMb | outputBytes | Outcome |
+|---|---|---|---|---|---|
+| `{}` | 5000 | 256 | 64 | 16384 | the default 10 000 is lowered to the ceiling, the agent default output cap applies |
+| `{ timeoutMs: 6000 }` | | | | | rejected, "timeoutMs 6000 is above the maximum 5000 ms set by the operator" |
+| `{ memoryMb: 64, workDirMb: 64 }` (boundary) | | | | | rejected, "workDirMb (64) must be smaller than memoryMb (64), the work dir lives in memory" |
+
+Reader pass, in my own words. codecage checks the request before it touches anything and wants
+a known language, code under 1 MiB, file names that are plain relative paths, explicit env
+values, and limits within bounds and under the operator's ceiling. Docker is asked for `info`
+first, podman second, and the first one that says Linux and reports memory, swap, pids and cpu
+support is used. Once the pinned image is present, code, files and stdin go into a tar in
+memory. The runtime client starts with a fixed set of flags and an environment that only holds
+runtime settings, and the tar is piped into it. Inside, a shell line unpacks the tar into the
+tmpfs and replaces itself with the program. Output is collected up to a cap. When the cap or the
+clock runs out, codecage kills and removes the container by name, kills the client if it is
+still there, and removes the name once more after the client is gone. Every exit is then sorted
+into one of five statuses. The attack suite runs thirteen programs this way, plants random fake
+secrets beforehand and checks the output and the measured numbers afterwards. This paraphrase
+matches the intent.
+
+Divergences found during the pass and fixed. The kernel interface attack treated a path that
+the runtime masks with `/dev/null` as open, because opening it succeeds; it now checks the
+device number and reads at most one byte. A canary judge crashed when a test called it
+without bait; missing bait now counts as empty. Also, a client killed by a signal from outside
+fell through to `completed` with a null exit code; it is now row 7 of the result table.
+
+## Verified
+
+- 2026-11-27, macOS (Darwin 24.6, x64), Node 24.22.1: `node --test` ran 117 tests, 111 passed,
+  6 integration tests skipped (no container runtime on this machine).
+- 2026-11-27, same machine, Node 22.5.1 (the minimum in `engines`): `node --test` ran 117 tests,
+  111 passed, 6 skipped.
+- 2026-11-27, `CODECAGE_INTEGRATION=1 node --test test/integration.test.js` fails with "a
+  container runtime is required" when no runtime is present, as intended.
+- 2026-11-27 16:56 UTC, real smoke test with the `claude-cli` adapter (Claude Code CLI 2.1.329,
+  subscription sign in, model reported as `claude-fable-5-2`), run from an empty scratch folder:
+
+  ```
+  node bin/codecage.js demo --provider claude-cli --dry-run --json \
+    "print the first ten prime numbers, one per line"
+  ```
+
+  Exit 0, status `dry_run`, one model call (5.6 s), a valid closed schema answer with a python
+  program for the first ten primes (shown in README). The CLI reported 12 354 input and 135
+  output tokens and an API equivalent of 0.20 USD. codecage's own prompt for this task is 1 333
+  characters (system prompt plus task message, measured by code), about 330 tokens, so about 97
+  percent of the input is context the `claude` CLI adds by itself (for example the user's own
+  instruction files). Nothing ran in a sandbox, because this machine has no container runtime.
+- 2026-11-27, `codecage mcp --max-timeout 30` over stdio by hand. `initialize` answered with
+  protocol 2025-11-25, a `run_code` call with `timeout_seconds: 120` was rejected with the field
+  and the maximum, a valid call reported "no usable container runtime" as a tool error.
+- 2026-11-27, `codecage doctor` and `codecage run` without a runtime gave exit 4 and exit 125 with
+  the fix lines shown in README.
+- Image digests. The three index digests were read from the registry API on 2026-11-27 and
+  checked to include linux/amd64 and linux/arm64.
+- Action pins. actions/checkout v7.0.1 (`3d3c42e5...`) and actions/setup-node v7.1.0
+  (`949feb24...`) are the latest releases on 2026-11-27, read from the GitHub API.
+
+**Container behaviour is verified only by CI.** This machine has no docker and no podman. Every
+statement about what happens inside a real container (the flags are accepted, the bootstrap
+unpacks with the image's tar, each attack is blocked, the timeout removes the container, killing
+only the client leaves docker's container running, the memory and output limits produce the
+documented statuses) rests on the `integration-docker` job and the `codecage attack` step in
+`.github/workflows/ci.yml`, which have not run yet because the repository has no remote. Read
+that job's result before publishing.
+
+## Not verified
+
+- Anything inside a real container, see above. Until CI runs, the hardening flag set is
+  unverified against docker 28 and podman 5, including `--log-driver none` with an attached
+  run, `--ipc none`, the tmpfs options with `mode=1777`, and `--pull never` with a digest
+  reference.
+- The attack judges against real program output. They were tested with synthetic output and a
+  fake runtime only. A false "got through" is possible where a runtime mounts something the
+  host-paths allowlist does not know, or exposes a device the kernel attack does not expect.
+- Podman in any form. Its info parsing was tested with a hand written document shaped like
+  podman 5 output, not a recorded one.
+- Windows and Linux hosts, and Node 22 or 24 on them. The CI matrix covers them.
+- The `openai` and `anthropic` adapters against the real hosted APIs (local fake servers only).
+- The `codex-cli` adapter with the real `codex exec`, and `auth login claude|chatgpt` end to
+  end (both CLIs were already signed in, the interactive path ran only against a fake runner).
+- OAuth against a real identity provider, and opening the browser.
+- The demo with a real run of the generated program (no runtime here), and demo quality in
+  general. There is no eval set with a threshold.
+- The wall clock overhead of a run (about one second is an estimate) and the 22 s estimate for
+  the attack suite.
+- `CODECAGE_OCI_RUNTIME` with any alternative OCI runtime.
+- SIGINT and SIGTERM handling during a run (`stopAll`), which is only exercised indirectly.
+
+## Known gaps
+
+- If codecage itself is killed with SIGKILL during a run, the container can outlive it.
+  `codecage doctor` lists leftovers by label; there is no cleanup command yet.
+- Files the program writes are not returned.
+- Exit 137 without a codecage stop is reported as the memory limit even when the program killed
+  itself.
+- The runtime selection is cached for the life of the process, so a long running MCP server
+  does not notice a runtime that stops later; the run then fails as a sandbox error.
+- The MCP server handles one request at a time.
+- The ISO compliance templates of the canon (`docs/compliance/`) were not copied. They include
+  bash scripts, which the platform rule forbids in the product. The owner decides whether a
+  compliance folder belongs in an open source tool.
+- Model prices are not known to the tool, so cost appears only when a provider reports it.
