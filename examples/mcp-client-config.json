@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "codecage": {
+      "command": "npx",
+      "args": ["-y", "github:kalmardani/codecage#v0.1.0", "mcp", "--max-timeout", "30", "--max-memory", "512"]
+    }
+  }
+}

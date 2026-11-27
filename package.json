@@ -1,0 +1,40 @@
+{
+  "name": "codecage",
+  "version": "0.1.0",
+  "description": "Run code an AI agent wrote in a locked down container instead of on your machine, and prove with an attack suite that every door is shut.",
+  "type": "module",
+  "main": "./src/index.js",
+  "exports": {
+    ".": "./src/index.js"
+  },
+  "bin": {
+    "codecage": "bin/codecage.js"
+  },
+  "engines": {
+    "node": ">=22.5"
+  },
+  "license": "MIT",
+  "author": "Kalmár Dániel",
+  "repository": "github:kalmardani/codecage",
+  "files": [
+    "bin/",
+    "src/",
+    "examples/",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md",
+    "SECURITY.md"
+  ],
+  "scripts": {
+    "test": "node --test"
+  },
+  "keywords": [
+    "sandbox",
+    "container",
+    "docker",
+    "podman",
+    "ai-agent",
+    "mcp",
+    "security"
+  ]
+}

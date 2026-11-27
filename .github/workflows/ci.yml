@@ -1,0 +1,95 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        node: [22, 24]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      # Unit tests only. The integration file skips itself.
+      CODECAGE_INTEGRATION: '0'
+    steps:
+      # Pinned to commit SHAs: actions/checkout v7.0.1, actions/setup-node v7.1.0.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: ${{ matrix.node }}
+      - run: node --version
+      - run: node --test
+
+  node-minimum:
+    # The lowest supported Node release, from package.json engines.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      CODECAGE_INTEGRATION: '0'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 22.5.1
+      - run: node --version
+      - run: node --test
+
+  integration-docker:
+    # Real containers. Docker is preinstalled on the ubuntu runner. This is the
+    # only place where the container behaviour of codecage is verified.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      CODECAGE_RUNTIME: docker
+      CODECAGE_INTEGRATION: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: docker version
+      - run: node bin/codecage.js doctor
+      - run: node bin/codecage.js pull
+      - run: node --test test/integration.test.js
+      - run: node bin/codecage.js attack
+      - name: no leftover containers
+        run: test -z "$(docker ps -a --filter label=codecage=1 --format '{{.Names}}')"
+
+  integration-podman:
+    # Podman is preinstalled on the ubuntu runner as well. Support is new in
+    # 0.1.0, so a failure here is reported but does not fail the workflow.
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    continue-on-error: true
+    env:
+      CODECAGE_RUNTIME: podman
+      CODECAGE_INTEGRATION: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
+      - run: podman version
+      - run: node bin/codecage.js doctor
+      - run: node bin/codecage.js pull
+      - run: node --test test/integration.test.js
+      - run: node bin/codecage.js attack
+      - name: no leftover containers
+        run: test -z "$(podman ps -a --filter label=codecage=1 --format '{{.Names}}')"
